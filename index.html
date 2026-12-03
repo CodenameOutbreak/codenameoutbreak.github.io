@@ -542,6 +542,17 @@ html.tbing, html.tbing body { overflow: hidden; }
 
 .liverow select { background: var(--bg); color: var(--ink); border: 1px solid var(--rule2); border-radius: 6px; padding: 9px 11px; font: 500 14px var(--font-body); min-width: 0; max-width: 100%; }
 
+/* sources panel */
+table.facts td.srcn { white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--ink2); }
+table.facts { min-width: 640px; }
+h4.refh { margin: 18px 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.1em; color: var(--ink3); }
+ol.refs { margin: 0; padding-left: 22px; font-size: 12.5px; line-height: 1.5; color: var(--ink2); }
+ol.refs li { margin-bottom: 6px; overflow-wrap: anywhere; }
+ol.refs a { color: var(--accent); }
+dl.asm { margin: 0; font-size: 13px; }
+dl.asm dt { font-weight: 600; margin-top: 8px; }
+dl.asm dd { margin: 2px 0 0; color: var(--ink2); line-height: 1.5; }
+
 html { color-scheme: dark; }
 body { margin: 0; }
 </style>
@@ -1127,7 +1138,39 @@ function detectionThreshold(n) { return Math.max(5, Math.round(n * 0.006)); }
    building plain objects, so it can be placed before the game layer.
    ============================================================ */
 const DISEASES = {};
-function dfact(q, v, kind, note) { return [q, v, kind, note]; }
+function dfact(q, v, kind, note, refs) { return [q, v, kind, note, refs || []]; }
+/* Full references. Every published or derived number in the tables below points at one or more of these. */
+const REFS = {
+  pinkbook: { t: 'CDC. Epidemiology and Prevention of Vaccine-Preventable Diseases (the "Pink Book"), 14th ed., Chapter 13: Measles. 2021.', u: 'https://www.cdc.gov/pinkbook/hcp/table-of-contents/chapter-13-measles.html' },
+  cdcsurv: { t: 'CDC. Manual for the Surveillance of Vaccine-Preventable Diseases, Chapter 7: Measles.', u: 'https://www.cdc.gov/surv-manual/php/table-of-contents/chapter-7-measles.html' },
+  cdcfact: { t: 'CDC. "Measles isn\'t just a little rash" fact sheet (1 in 5 hospitalized; 1 to 3 in 1,000 die).', u: 'https://www.cdc.gov/measles/resources/measles-isnt-just-a-little-rash-infographic.html' },
+  cdcve: { t: 'CDC. Measles vaccine considerations for health care providers (one dose 93% effective, two doses 97%).', u: 'https://www.cdc.gov/measles/hcp/vaccine-considerations/index.html' },
+  guerra: { t: 'Guerra FM, Bolotin S, Lim G, et al. The basic reproduction number (R0) of measles: a systematic review. Lancet Infect Dis 2017;17(12):e420-e428. doi:10.1016/S1473-3099(17)30307-9.', u: 'https://pubmed.ncbi.nlm.nih.gov/28757186/' },
+  course: { t: 'GDB101 lecture, 6 and 8 Oct 2026 (N. McRoberts): measles R0 12-18, TB R0 "difficult to estimate", herd-immunity threshold pc = 1 - 1/R0.', u: '' },
+  whotb: { t: 'WHO. Global Tuberculosis Report 2025, section 1.1, TB incidence: an estimated 10.7 million people fell ill with TB in 2024 (95% UI 9.9-11.5 million).', u: 'https://www.who.int/teams/global-programme-on-tuberculosis-and-lung-health/tb-reports/global-tuberculosis-report-2025/tb-disease-burden/1-1-tb-incidence' },
+  whotbfs: { t: 'WHO. Tuberculosis fact sheet: 1.23 million deaths from TB in 2024.', u: 'https://www.who.int/news-room/fact-sheets/detail/tuberculosis' },
+  tbnotif: { t: 'Stobbe M. Global tuberculosis cases rise to a record, but deaths fall, reports WHO. Associated Press, 12 Nov 2025 (about 8.3 million newly diagnosed in 2024, 78% of the estimated total). Figure as reported from the WHO report.', u: 'https://www.pbs.org/newshour/health/global-tuberculosis-case-rise-to-a-record-but-deaths-fall-reports-who' },
+  whogho: { t: 'WHO Global Health Observatory, tuberculosis: people infected with TB bacteria have a 5-10% lifetime risk of falling ill.', u: 'https://www.who.int/gho/tb/en/' },
+  ma2018: { t: 'Ma Y, Horsburgh CR Jr, White LF, Jenkins HE. Quantifying TB transmission: a systematic review of reproduction number and serial interval estimates for tuberculosis. Epidemiol Infect 2018;146(12):1478-1494. doi:10.1017/S0950268818001760.', u: 'https://pmc.ncbi.nlm.nih.gov/articles/PMC6092233' },
+  tbdelay: { t: 'Sreeramareddy CT, Panduru KV, Menten J, Van den Ende J. Time delays in diagnosis of pulmonary tuberculosis: a systematic review of literature. BMC Infect Dis 2009;9:91. doi:10.1186/1471-2334-9-91 (average total delay between 25 and 185 days across 52 studies).', u: 'https://pmc.ncbi.nlm.nih.gov/articles/PMC2702369' },
+  tbdelay2: { t: 'Empirical evidence of delays in diagnosis and treatment of pulmonary tuberculosis: systematic review and meta-regression analysis. BMC Public Health 2019. doi:10.1186/s12889-019-7026-4 (pooled mean total delay 87.6 days, 95% CI 81.4-93.9).', u: 'https://www.ncbi.nlm.nih.gov/pmc/articles/PMC6593585/' },
+  inh: { t: 'Smieja MJ, Marchetti CA, Cook DJ, Smaill FM. Isoniazid for preventing tuberculosis in non-HIV infected persons. Cochrane Database Syst Rev 1999 (2000 update), CD001363. 11 trials, 73,375 people: risk ratio of active TB 0.40 (95% CI 0.31-0.52) over two years or longer.', u: 'https://www.cochrane.org/CD001363' },
+  whoert: { t: 'WHO Ebola Response Team. Ebola virus disease in West Africa: the first 9 months of the epidemic and forward projections. N Engl J Med 2014;371(16):1481-1495. doi:10.1056/NEJMoa1411100.', u: 'https://pmc.ncbi.nlm.nih.gov/articles/PMC4235004' },
+  whoebola: { t: 'WHO. Ebola disease, questions and answers (11 Dec 2025): incubation 2 to 21 days; people are only infectious once they develop symptoms; death rates 25% to 90% in past outbreaks.', u: 'https://www.who.int/news-room/q-a-detail/ebola-virus-disease' },
+  palm: { t: 'PALM Writing Group (Mulangu S, Dodd LE, Davey RT, et al.). A randomized, controlled trial of Ebola virus disease therapeutics. N Engl J Med 2019;381:2293-2303. 28-day mortality 35.1% (61/174) with mAb114 and 33.5% (52/155) with REGN-EB3.', u: 'https://www.nih.gov/news-events/nih-research-matters/two-drugs-reduce-risk-death-ebola' },
+  ring: { t: 'Henao-Restrepo AM, Camacho A, Longini IM, et al. Efficacy and effectiveness of an rVSV-vectored vaccine in preventing Ebola virus disease: final results from the Guinea ring vaccination, open-label, cluster-randomised trial (Ebola Ca Suffit!). Lancet 2017;389(10068):505-518. doi:10.1016/S0140-6736(16)32621-6.', u: 'https://pmc.ncbi.nlm.nih.gov/articles/PMC5364328' },
+  tiffany: { t: 'Tiffany A, Dalziel BD, Kagume Njenge H, et al. Estimating the number of secondary Ebola cases resulting from an unsafe burial and risk factors for transmission during the West Africa Ebola epidemic. PLoS Negl Trop Dis 2017;11(6):e0005491. doi:10.1371/journal.pntd.0005491.', u: 'https://pmc.ncbi.nlm.nih.gov/articles/PMC5480832' }
+};
+/* Choices the game makes for every real disease, shown under each table. */
+const COMMON_ASSUMPTIONS = [
+  ['The town', 'A grid of 45 by 36 squares (1,620) with 16 squares of hub and 1,604 people. Each person is a square. This is a model of a town, not a map of a real one.'],
+  ['How R₀ becomes spread', 'The game solves for the per-contact infection rate so that, in a town where nobody is immune, one case infects about R₀ people on average: R₀ × (1 − s) of them neighbors (the chance falls with distance, out to 4 squares) and R₀ × s through shared places such as schools and markets. s is the "share of spread through shared places" in each table. That split is a game assumption.'],
+  ['Randomness', 'Each case infects a random number of people (about ±20% noise on the rates, and chance in who meets whom), so no two games are the same. The "no action" baseline the score is compared with is an average over many simulated games with nobody acting (24 for most diseases, 10 for TB).'],
+  ['Time to a person\'s stages', 'Waiting times (before contagious, while contagious) are drawn from skewed (gamma) distributions around the mean values shown. The mean values are the published or derived ones in the table.'],
+  ['When the outbreak is noticed', 'Reports start counting when reported cases pass a threshold of about 0.6% of the town (at least 5): 10 for measles, 6 for TB and 8 for Ebola (set by hand). This is a game assumption.'],
+  ['Reporting delays', 'Federal sees cases after a delay, State after a shorter one and City right away: 4, 2 and 0 days for measles and Ebola, 28, 14 and 0 days for TB. A game assumption, meant to show that national agencies see an outbreak later.'],
+  ['Money, costs, trust and all action effects', 'Game rules. Dollar amounts are scaled for play and are not real agency budgets. Action effects were set so the game is playable. They are not measured.']
+];
 const LEX_DEFAULT = { vax: 'vaccination', vaxd: 'vaccinated', Vaxd: 'Vaccinated', vaccine: 'vaccine', protect: 'vaccine protection' };
 
 /* ---------------- measles (the original game) ---------------- */
@@ -1146,16 +1189,19 @@ DISEASES.measles = {
   },
   tune: {},
   facts: [
-    dfact('Reproduction number R₀', '15 (12–18)', 'der', 'Midpoint of the 12–18 range often cited in a systematic review of measles R₀ (Guerra et al., Lancet Infect Dis 2017).'),
-    dfact('Exposure to rash', '14 days (7–21)', 'pub', 'CDC Pink Book, measles chapter.'),
-    dfact('Contagious window', '4 days before to 4 days after the rash', 'pub', 'CDC Pink Book. Half of the contagious days come before the rash.'),
-    dfact('Deaths among cases', '2 per 1,000', 'pub', 'About 0.2% of US cases in 1985–1992 (CDC Pink Book).'),
-    dfact('Vaccine protection', '95%', 'pub', 'About 95% develop antibodies after one dose at 12 months (CDC Pink Book).'),
-    dfact('Severe cases (hospital care)', '1 in 5', 'asm', 'CDC says about 1 in 5 unvaccinated people with measles in the US are hospitalized. Used here as a game assumption.'),
-    dfact('Share of spread through shared places', 'About 20%', 'asm', 'Schools, workplaces, markets and crowds mix people from all over town. The game puts about one in six infections there. Most spread is between neighbors, with the occasional jump across town.'),
-    dfact('Town immunity', 'About 78%', 'asm', 'Below the herd-immunity line of about 93%. Coverage is lower in a few pockets, which is how outbreaks find people.'),
-    dfact('Budgets, costs, trust and every action effect', 'See the rules', 'asm', 'These are game rules, not measurements. Dollar amounts are scaled down for play and are not real CDC figures.')
-  ]
+    dfact('Reproduction number R₀', '15 (12–18)', 'der', 'Midpoint of 12–18, the range that is "often cited" for measles. The review found that estimates vary more widely than that, so treat 15 as a typical value. The course lecture used 12–18 too.', ['guerra', 'course']),
+    dfact('Exposure to rash', '14 days (7–21)', 'pub', 'Exposure to rash onset averages 14 days, range 7 to 21. The incubation period (to the first symptoms) averages 11 to 12 days.', ['pinkbook']),
+    dfact('Contagious window', '4 days before to 4 days after the rash', 'pub', 'Measles is considered transmissible from 4 days before through 4 days after rash onset, so half of the contagious days come before anyone can see a rash.', ['pinkbook', 'cdcsurv']),
+    dfact('Quiet period and contagious period in the model', '10 quiet days, then 8 contagious days (4 hidden, 4 with rash)', 'der', 'Calculated: 14 days from exposure to rash minus the 4 contagious days before the rash leaves 10 days when people are not yet contagious. Then 4 + 4 contagious days. Spread during the hidden 4 days is why measles outruns reporting.', ['pinkbook']),
+    dfact('People who never show symptoms', 'None', 'pub', 'The Pink Book says an asymptomatic carrier state has not been documented, so the game has no hidden carriers.', ['pinkbook']),
+    dfact('Deaths among cases', '2 per 1,000', 'der', 'CDC gives 1 to 3 deaths for every 1,000 people with measles. The game uses the midpoint, 2 per 1,000 (0.2%).', ['cdcfact', 'cdcsurv']),
+    dfact('Severe cases (need hospital care)', '1 in 5', 'pub', 'CDC: about 1 in 5 people who get measles in the US are hospitalized. The game uses this for the share of cases that need care. It is a US figure for mostly unvaccinated cases, so it is a rough figure for the town.', ['cdcfact']),
+    dfact('Vaccine protection', '95%', 'der', 'CDC says one dose of measles vaccine is 93% effective and two doses are 97% effective. The game uses 95%, halfway between the two, for a town where people have had one or two doses.', ['cdcve']),
+    dfact('Immunity needed to stop spread (herd immunity)', 'About 93%', 'der', 'Calculated with the herd-immunity formula from the course: 1 − 1/R₀ = 1 − 1/15 = 93.3% (91.7% at R₀ = 12 and 94.4% at R₀ = 18).', ['course', 'guerra']),
+    dfact('Town immunity', 'About 77%', 'asm', 'A game assumption. Starting immunity is set at 82% on average and lower in a few pockets, so the town starts near 77%. It is deliberately below the 93% line so that an outbreak can start. It is not a measured coverage figure.'),
+    dfact('Share of spread through shared places', 'About 21%', 'asm', 'Schools, workplaces, markets and crowds mix people from all over town. The game puts about one infection in five there. Most spread is between neighbors, with the occasional jump across town. This split is not measured.'),
+    dfact('When the outbreak is noticed', '10 reported cases', 'asm', 'About 0.6% of the town (1,604 people), rounded. A game rule.')
+  ],
 };
 
 /* ---------------- tuberculosis ---------------- */
@@ -1231,19 +1277,22 @@ DISEASES.tb = {
   },
   test: { se: 0.85, sp: 0.98, name: 'a rapid molecular TB test' },
   facts: [
-    dfact('Reproduction number R₀', 'About 2.5 (2–4)', 'asm', 'Hard to estimate for TB. A systematic review found 56 studies with widely different values (Ma et al., Epidemiol Infect 2018). The course lecture suggested about 2–4. The game uses 2.5.'),
-    dfact('Serial interval', 'About 1.4 years', 'pub', 'Four studies gave 0.57, 1.42, 1.44 and 1.65 years (Ma et al., Epidemiol Infect 2018). The game compresses this: each round is three months.'),
-    dfact('Chance an infection becomes active TB', '5–10% over a lifetime', 'pub', 'Only about 5% of infected healthy adults develop disease within two years (Behr et al. 2018, via Ma et al.). The game only models infections that go on to cause disease; most infected people never do.'),
-    dfact('Time before disease starts', 'About 6–7 months, with a wide spread', 'asm', 'Most fast progression happens in the first one to two years after infection. The game uses a long, uneven wait.'),
-    dfact('Contagious before diagnosis', 'About 4 months', 'asm', 'People can cough and infect others for months before they are tested. Treatment makes a diagnosed person far less infectious.'),
-    dfact('Never diagnosed', '22%', 'pub', 'WHO Global TB Report 2025: 8.3 million of the 10.7 million people who fell ill in 2024 were diagnosed (78%). In the game these cases are contagious and never reported.'),
-    dfact('Deaths among cases', '115 per 1,000', 'der', 'WHO Global TB Report 2025: 1.23 million deaths among 10.7 million people who fell ill in 2024. Treatment lowers this a lot, and the game lets you cut it.'),
-    dfact('Preventive treatment', '60% protected', 'asm', 'WHO reviews found preventive treatment cut TB risk by about 64% in people with a positive skin test (and 33% overall in people with HIV). Short rifamycin regimens work about as well. 60% is a game assumption. It also works on people who are infected but not yet sick.'),
-    dfact('Share of spread through shared places', 'About 11%', 'asm', 'TB spreads mostly in households and close settings, with extra risk in crowded places such as shelters.'),
-    dfact('Town immunity', 'About 10%', 'asm', 'Few people have lasting protection. Nobody is vaccinated against adult TB in this town.'),
+    dfact('Reproduction number R₀', 'About 2.5 (2–4)', 'asm', 'TB R₀ is hard to pin down. A review of 56 studies found reproductive-number estimates from 0.24 to 4.3 depending on place, time and method, and the course lecture said no single value dominates. The game uses 2.5, a plausible value inside that range, so this is an assumption and not a measurement. The 2–4 range is the part of the published range that supports an outbreak.', ['ma2018', 'course']),
+    dfact('Serial interval (published)', 'About 1.4 years', 'pub', 'The review found four studies of the serial interval (time between one case and the cases it causes): 0.57, 1.42, 1.44 and 1.65 years. The middle two are about 1.4 years.', ['ma2018']),
+    dfact('Serial interval (in the game)', 'About 0.8 years (290 days)', 'der', 'Calculated from the game’s own settings: a 200-day wait before contagious, plus the average time into the contagious period when infections happen (about 88 days). That is shorter than the published 1.4 years. The game compresses TB so that ten rounds of three months show several generations of spread.', ['ma2018']),
+    dfact('Chance an infection becomes active TB', '5–10% over a lifetime', 'pub', 'WHO: people infected with TB bacteria have a 5–10% lifetime risk of falling ill. The game only follows infections that go on to cause disease, so most infected people never appear in it.', ['whogho']),
+    dfact('Time before contagious', 'About 200 days, with a wide spread', 'asm', 'A game assumption. Real TB can start within months or take years. The game uses a long, uneven wait so the outbreak can play out over ten rounds.'),
+    dfact('Contagious before diagnosis', 'About 110 days (3.5 months)', 'asm', 'Assumed, but anchored to published diagnosis delays: studies report an average total delay from first symptoms to diagnosis between 25 and 185 days, and one pooled estimate is 88 days (95% CI 81–94). 110 days is inside the published range and a little above the pooled mean.', ['tbdelay', 'tbdelay2']),
+    dfact('Contagious after diagnosis (on treatment)', 'About 90 days, at 60% of normal spread, and lower when treated', 'asm', 'A game assumption. Treatment makes people far less infectious, but the 60% and the extra cut when treated are not measured here.'),
+    dfact('Never diagnosed', '22%', 'der', 'Calculated: WHO estimated 10.7 million people fell ill with TB in 2024 and about 8.3 million (78%) were newly diagnosed, so about 22% were not. In the game these cases are contagious and never reported.', ['whotb', 'tbnotif']),
+    dfact('Deaths among cases', '115 per 1,000', 'der', 'Calculated: 1.23 million deaths ÷ 10.7 million people who fell ill in 2024 = 0.115. This is a rough ratio of one year’s deaths to one year’s new cases (it includes people with HIV and people never treated). Treatment lowers it a lot, and in the game you can cut it.', ['whotbfs', 'whotb']),
+    dfact('Severe cases (need hospital care)', '3 in 10', 'asm', 'A game assumption for how many cases need hospital-level care.'),
+    dfact('Preventive treatment', '60% protected', 'der', 'Calculated from the Cochrane review of isoniazid trials: risk ratio of active TB 0.40, so 1 − 0.40 = 60% fewer cases (95% CI 48–69%). The game also lets it clear infection in people who are infected but not yet sick.', ['inh']),
+    dfact('Share of spread through shared places', 'About 11%', 'asm', 'TB spreads mostly in households and close settings, with extra risk in crowded places such as shelters. The 11% is a game assumption.'),
+    dfact('Town immunity', 'About 10%', 'asm', 'A game assumption: few people have lasting protection. BCG vaccination is not modeled.'),
     dfact('Time in the game', 'Each round is three months', 'asm', 'TB moves much more slowly than measles, so the game steps forward a quarter at a time. Ten rounds is about two and a half years.'),
-    dfact('Budgets, costs, trust and every action effect', 'See the rules', 'asm', 'These are game rules, not measurements. Dollar amounts are scaled down for play.')
-  ]
+    dfact('When the outbreak is noticed', '6 reported cases', 'asm', 'Set by hand for TB. A game rule.')
+  ],
 };
 
 /* ---------------- Ebola ---------------- */
@@ -1268,7 +1317,7 @@ DISEASES.ebola = {
   venues: ['Funeral grounds', 'Market', 'Health clinic', 'Place of worship', 'Treatment centre', 'Hospital'],
   tune: {
     roundDays: 14, seeds: 3, immuneBase: 0, immunePocket: 0, pockets: 0, longRange: 0.14, vaxDelay: 10, quarDays: 21,
-    trustDeath: 1, trustDeathMax: 4, exclTrans: 1, exclTrust: -3, mandVax: 0, treatM: 0.6,
+    trustDeath: 1, trustDeathMax: 4, exclTrans: 1, exclTrust: -3, mandVax: 0, treatM: 0.5,
     diff: { easy: { contain: 0.045 }, medium: { contain: 0.032 }, hard: { contain: 0.024 } }
   },
   drop: ['audit', 'recmatch'],
@@ -1316,18 +1365,23 @@ DISEASES.ebola = {
   dropProjects: ['schoolprog'],
   projSchedule: { 2: ['hotline', 'regionlab', 'coldchain'], 5: ['tracingapp', 'mobileunit', 'coldchain'], 8: ['stockpile', 'hotline', 'mobileunit'] },
   facts: [
-    dfact('Reproduction number R₀', 'About 1.8 (1.4–2.3)', 'pub', 'WHO Ebola Response Team, NEJM 2014: 1.71 in Guinea, 1.83 in Liberia, 2.02 in Sierra Leone (95% intervals from 1.44 to 2.26).'),
-    dfact('Incubation', '11.4 days (mean)', 'pub', 'WHO Ebola Response Team, NEJM 2014. People are not contagious until they have symptoms.'),
-    dfact('Serial interval', '15.3 days (mean)', 'pub', 'WHO Ebola Response Team, NEJM 2014.'),
-    dfact('Contagious period in the model', '8 days, after symptoms start', 'der', 'Serial interval minus incubation is 3.9 days, the average wait before infecting someone. With flat infectiousness the window is about twice that.'),
-    dfact('Deaths among cases', '700 per 1,000 without treatment', 'pub', 'WHO Ebola Response Team 2014 gave 70.8% among people with a known outcome. Antibody treatment in the PALM trial (2018–19) cut 28-day mortality to about 34–35% (Mulangu et al., NEJM 2019). The game lets you cut deaths with treatment.'),
-    dfact('Vaccine protection', '95%', 'asm', 'The Guinea ring vaccination trial found efficacy of 100% (95% CI 68.9–100) (Henao-Restrepo et al., Lancet 2017). The game uses 95%. Protection builds over about 10 days.'),
-    dfact('Funerals', 'About 2.6 cases per unsafe burial', 'pub', 'Tiffany et al., PLoS NTD 2017, from burials in Sierra Leone, Liberia and Guinea. The game treats the funeral grounds as a shared place with extra risk.'),
-    dfact('Hidden spread', 'None', 'asm', 'People are modeled as contagious only after symptoms start, so cases are visible as soon as they matter.'),
-    dfact('Share of spread through shared places', 'About 13%', 'asm', 'Ebola needs direct contact, so most spread is between neighbors and families.'),
+    dfact('Reproduction number R₀', 'About 1.8 (1.4–2.3)', 'der', 'The WHO Ebola Response Team estimated 1.71 (95% CI 1.44–2.01) in Guinea, 1.83 (1.72–1.94) in Liberia and 2.02 (1.79–2.26) in Sierra Leone. The game uses 1.8, near the average of the three (1.85), with a range of 1.4 to 2.3 taken from the lowest and highest ends of those intervals.', ['whoert']),
+    dfact('Incubation', '11.4 days (mean)', 'pub', 'Mean incubation period in the first 9 months of the 2014 epidemic. WHO says it ranges from 2 to 21 days.', ['whoert', 'whoebola']),
+    dfact('Serial interval', '15.3 days (mean)', 'pub', 'Mean time between symptom onset in one case and in the people they infect (West Africa, 2014).', ['whoert']),
+    dfact('Contagious period in the model', '8 days, starting when symptoms start', 'der', 'Calculated: serial interval 15.3 − incubation 11.4 = 3.9 days is the average wait before infecting someone. If infectiousness is flat over the contagious period, the average wait is half of it, so the period is about 2 × 3.9 = 7.8, rounded to 8 days.', ['whoert']),
+    dfact('Hidden spread', 'None', 'pub', 'WHO: people are only infectious once they develop symptoms, so the game has no contagious-but-healthy phase.', ['whoebola']),
+    dfact('Deaths among cases', '700 per 1,000 without treatment', 'pub', 'WHO Ebola Response Team: case fatality 70.8% (95% CI 69–73) among people with a known outcome. WHO notes death rates ranged from 25% to 90% in past outbreaks.', ['whoert', 'whoebola']),
+    dfact('Effect of antibody treatment', 'Deaths cut to about half', 'der', 'Calculated: in the PALM trial 28-day mortality was about 35% with mAb114 and 34% with REGN-EB3. Compared with the 70% untreated figure, 35 ÷ 70 = 0.5, so treatment cuts deaths to about half. (All patients also got standard care, and results depend on how early people are treated.)', ['palm', 'whoert']),
+    dfact('Vaccine protection', '95%', 'asm', 'The Guinea ring-vaccination trial found efficacy of 100% (95% CI 68.9–100). The game uses 95%, a little below the trial’s best estimate, because the trial’s interval is wide.', ['ring']),
+    dfact('Time for the vaccine to protect', '10 days', 'der', 'The trial counted cases that began 10 or more days after vaccination, because protection takes time to build.', ['ring']),
+    dfact('Funerals', 'About 2.6 cases per unsafe burial', 'pub', 'Tiffany et al. estimated an average of 2.58 secondary cases per unsafe burial (range 0–20 across districts). The game treats the funeral grounds as a shared place with extra risk.', ['tiffany']),
+    dfact('Quarantine length', '21 days', 'der', 'Equal to the longest incubation period WHO gives (2 to 21 days).', ['whoebola']),
+    dfact('Severe cases (need hospital care)', '9 in 10', 'asm', 'A game assumption for how many cases need a treatment-centre bed.'),
+    dfact('Share of spread through shared places', 'About 14%', 'asm', 'Ebola needs direct contact, so most spread is between neighbors and families. The 14% for funerals, markets and clinics is a game assumption.'),
     dfact('Town immunity', 'None', 'asm', 'Nobody in town has been exposed before. Nobody is vaccinated until you do it.'),
-    dfact('Budgets, costs, trust and every action effect', 'See the rules', 'asm', 'These are game rules, not measurements. Dollar amounts are scaled down for play.')
-  ]
+    dfact('Time in the game', 'Each round is 14 days', 'asm', 'About one serial interval (15.3 days), so a round is roughly one step of spread.', ['whoert']),
+    dfact('When the outbreak is noticed', '8 reported cases', 'asm', 'Set by hand for Ebola. A game rule.')
+  ],
 };
 
 /* ---------------- a random disease ---------------- */
@@ -2788,9 +2842,22 @@ function renderMenu() {
   $('model').innerHTML = factsTable(DZ);
 }
 function factsTable(D) {
-  let h = '<div class="facts-wrap"><table class="facts"><thead><tr><th>Quantity</th><th>Value</th><th>Type</th><th>Note</th></tr></thead><tbody>';
-  D.facts.forEach(function (f) { h += '<tr><td>' + esc(f[0]) + '</td><td><b>' + esc(f[1]) + '</b></td><td><span class="kind ' + f[2] + '">' + KIND[f[2]] + '</span></td><td>' + esc(f[3]) + '</td></tr>'; });
-  return h + '</tbody></table></div><p class="note" style="margin-top:8px">Published = read from the source. Derived = calculated from published numbers. Assumed = a game assumption, not a measurement.</p>';
+  const order = [], num = {};
+  D.facts.forEach(function (f) { (f[4] || []).forEach(function (k) { if (REFS[k] && num[k] == null) { order.push(k); num[k] = order.length; } }); });
+  let h = '<div class="facts-wrap"><table class="facts"><thead><tr><th>Quantity</th><th>Value</th><th>Type</th><th>Where it comes from</th><th>Source</th></tr></thead><tbody>';
+  D.facts.forEach(function (f) {
+    const src = (f[4] || []).filter(function (k) { return REFS[k]; }).map(function (k) { return num[k]; }).sort(function (a, b) { return a - b; }).join(', ');
+    h += '<tr><td>' + esc(f[0]) + '</td><td><b>' + esc(f[1]) + '</b></td><td><span class="kind ' + f[2] + '">' + KIND[f[2]] + '</span></td><td>' + esc(f[3]) + '</td><td class="srcn">' + (src || '–') + '</td></tr>';
+  });
+  h += '</tbody></table></div><p class="note" style="margin-top:8px">Published = read straight from a source. Derived = calculated from published numbers, with the calculation shown. Assumed = a game assumption, not a measurement. The numbers in the Source column match the list below.</p>';
+  if (order.length) {
+    h += '<h4 class="refh">References</h4><ol class="refs">';
+    order.forEach(function (k) { const r = REFS[k]; h += '<li>' + esc(r.t) + (r.u ? ' <a href="' + esc(r.u) + '" target="_blank" rel="noopener noreferrer">' + esc(r.u) + '</a>' : ' (course material, not online)') + '</li>'; });
+    h += '</ol>';
+  }
+  h += '<h4 class="refh">Choices the game makes for every disease</h4><dl class="asm">';
+  COMMON_ASSUMPTIONS.forEach(function (c) { h += '<dt>' + esc(c[0]) + '</dt><dd>' + esc(c[1]) + '</dd>'; });
+  return h + '</dl>';
 }
 
 /* ---------------- the grid ---------------- */
@@ -3738,7 +3805,7 @@ function bind() {
    A device that drops out can rejoin: it rebuilds the game from the start by replaying the
    numbered actions. A seat that does not answer for 3 minutes is played by a bot.
    ============================================================ */
-const BUILD = '1796190845';
+const BUILD = '1796327881';
 const IDLE_MS = (typeof window !== 'undefined' && window.__IDLE_MS) || 180000;
 const Live = { on: false, state: 'off', code: '', host: false, room: null, me: '', seat: -1, name: '', want: -1, conn: true, via: '',
   start: null, applied: 0, ctr: 0, conf: 0, out: [], locks: {}, ready: {}, back: {}, lastCtr: {}, log: [], seq: 0, hist: [], sp: {}, seats: {}, err: '', replaying: false,
