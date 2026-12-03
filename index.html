@@ -3732,36 +3732,45 @@ function bind() {
 }
 /* ============================================================
    LIVE PLAY ON SEVERAL DEVICES
-   Every device runs the same game from the same seed. The only things sent
-   are the players' actions, in one agreed order (the host numbers them), so
-   all the devices stay identical. It all travels in "presence", which the
-   platform keeps current, re-sends after a hiccup and hands to late joiners.
+   Every device runs the same game from the same seed. Only the players' actions
+   are sent, in one agreed order (the host numbers them), so all devices stay identical.
+   Everything travels in "presence", which is shared, kept fresh and handed to late joiners.
+   A device that drops out can rejoin: it rebuilds the game from the start by replaying the
+   numbered actions. A seat that does not answer for 3 minutes is played by a bot.
    ============================================================ */
-const BUILD = '1796182145';
-const Live = { on: false, state: 'off', code: '', host: false, room: null, me: '', seat: -1, name: '', want: -1, conn: true,
-  start: null, epoch: 0, applied: 0, ctr: 0, conf: 0, out: [], locks: {}, ready: {}, lastCtr: {}, log: [], seats: {}, seq: 0, busy: false, err: '', sawHost: false };
+const BUILD = '1796190845';
+const IDLE_MS = (typeof window !== 'undefined' && window.__IDLE_MS) || 180000;
+const Live = { on: false, state: 'off', code: '', host: false, room: null, me: '', seat: -1, name: '', want: -1, conn: true, via: '',
+  start: null, applied: 0, ctr: 0, conf: 0, out: [], locks: {}, ready: {}, back: {}, lastCtr: {}, log: [], seq: 0, hist: [], sp: {}, seats: {}, err: '', replaying: false,
+  waitSince: 0, waitKey: '', xfer: null, got: null, ck: '', warn: '', lastAckSent: '', botSeats: {} };
 function livePeers() { return Live.room ? Live.room.peers() : []; }
 function liveHost() { const p = livePeers().filter(function (x) { return x.presence && x.presence.h === 1; }); return p[0] || null; }
 function liveSet(patch) { if (Live.room) Live.room.presence(patch).catch(function () { /* transient */ }); }
 function liveCode() { const a = 'ABCDEFGHJKLMNPQRSTUVWXYZ'; let s = ''; for (let i = 0; i < 4; i++) s += a[(Math.random() * a.length) | 0]; return s; }
 function liveUse() { return (window.claude && window.claude.use) ? window.claude.use('room') : Promise.resolve(null); }
-
-/* ---- a way to connect that needs no Claude account: a free public message relay (ntfy.sh) ----
-   Same job as the Claude room: everyone's small "presence" object is shared, kept fresh, and handed to late joiners. */
+function curHumans() { return UI.G ? UI.G.seats.filter(function (s) { return s.human; }).map(function (s) { return s.idx; }) : []; }
+function liveHash() {
+  const G = UI.G; if (!G) return '';
+  let h = 0; const t = [G.round, G.phase, G.sim.cumInf, G.sim.cumDead, G.sim.day, Math.round(G.trust * 100), G.seats.map(function (s) { return [s.cash, s.doses, s.kits, s.teams].join(','); }).join(';')].join('|');
+  for (let i = 0; i < t.length; i++) h = (h * 31 + t.charCodeAt(i)) >>> 0; return h.toString(36);
+}
 const RELAY = (typeof window !== 'undefined' && window.__RELAY_BASE) || 'https://ntfy.sh/';
 function relayRoom(code) {
   const topic = 'outbreak-gdb101-' + code.toLowerCase(), id = 'r' + Math.random().toString(36).slice(2, 10), peers = new Map(), t0 = Date.now();
+  const dbg = (window.__relayDbg = { rx: 0, tx: 0, fail: 0, es: 0, lastRx: 0, lastTx: 0, lastEcho: 0, reopen: 0, timer: 0 });
   let mine = {}, dirty = false, timer = 0, subs = [], conn = [], up = false, es = null, closed = false, backoff = 0, hb = 0, cur = [];
   function snap() {
-    const now = Date.now(); peers.forEach(function (v, k) { if (k !== id && now - v.seen > 150000) peers.delete(k); });
+    const now = Date.now(); peers.forEach(function (v, k) { if (k !== id && now - v.seen > 200000) peers.delete(k); });
     cur = Object.freeze(Array.from(peers.entries()).map(function (e) { return Object.freeze({ peer: e[0], by: null, isMe: e[0] === id, sameTab: e[0] === id, kind: 'viewer', guest: false, presence: Object.freeze(Object.assign({}, e[1].presence)), updatedAt: e[1].updated }); }));
   }
   function notify() { snap(); subs.slice().forEach(function (f) { try { f({ peers: cur, joined: [], left: [], updated: [] }); } catch (e) { /* listener error */ } }); }
   function setUp(v) { if (up !== v) { up = v; conn.slice().forEach(function (f) { try { f(v); } catch (e) { /* fine */ } }); } }
   function publish(extra) {
     if (closed) return; dirty = false;
-    const body = JSON.stringify(Object.assign({ i: id, p: mine, t: Date.now() }, extra || {}));
-    fetch(RELAY + topic, { method: 'POST', body: body }).then(function (r) { if (r.status === 429) { dirty = true; schedule(6000); } else setUp(true); }).catch(function () { dirty = true; schedule(4000); });
+    let body = JSON.stringify(Object.assign({ i: id, p: mine, t: Date.now() }, extra || {}));
+    const st = (window.__relayStat = window.__relayStat || { max: 0, trim: 0 }); st.max = Math.max(st.max, body.length);
+    if (body.length > 3800 && mine.hx) { const p2 = Object.assign({}, mine); delete p2.hx; body = JSON.stringify(Object.assign({ i: id, p: p2, t: Date.now() }, extra || {})); st.trim++; }   /* the relay turns bigger messages into files that nobody can read */
+    dbg.tx++; dbg.lastTx = Date.now(); fetch(RELAY + topic, { method: 'POST', body: body }).then(function (r) { if (r.status === 429) { dirty = true; schedule(6000); } else setUp(true); }).catch(function () { dbg.fail++; dirty = true; schedule(4000); });
   }
   function schedule(ms) { if (timer || closed) return; timer = setTimeout(function () { timer = 0; if (dirty) publish(); }, ms); }
   function open() {
@@ -3770,6 +3779,8 @@ function relayRoom(code) {
     es.onopen = function () { backoff = 0; setUp(true); };
     es.onerror = function () { setUp(false); };
     es.onmessage = function (ev) {
+      dbg.rx++; dbg.lastRx = Date.now(); dbg.es = es.readyState;
+      try { if (JSON.parse(JSON.parse(ev.data).message).i === id) dbg.lastEcho = Date.now(); } catch (e) { /* not ours */ }
       let m; try { m = JSON.parse(ev.data); } catch (e) { return; } if (!m || m.event !== 'message') return;
       let d; try { d = JSON.parse(m.message); } catch (e) { return; } if (!d || !d.i || d.i === id) return;
       if (d.bye) { peers.delete(d.i); notify(); return; }
@@ -3778,16 +3789,23 @@ function relayRoom(code) {
       peers.set(d.i, { presence: d.p || {}, updated: same ? was.updated : Date.now(), seen: Date.now() }); if (!same) notify();
     };
   }
+  function reopen() { if (closed) return; dbg.reopen++; try { if (es) es.close(); } catch (e) { /* fine */ } es = null; open(); dirty = true; schedule(300); }
+  const dog = setInterval(function () {
+    if (closed) return; const now = Date.now(); dbg.timer = timer ? 1 : 0;
+    if (dbg.lastTx > dbg.lastEcho && now - dbg.lastTx > 9000) { dbg.lastTx = 0; reopen(); }   /* our message never came back: the stream is dead */
+    else if (dbg.lastRx && now - dbg.lastRx > 150000) { dbg.lastRx = now; reopen(); }
+    else if (dirty && !timer) schedule(500);
+  }, 4000);
   peers.set(id, { presence: {}, updated: Date.now(), seen: Date.now() }); snap(); open();
-  hb = setInterval(function () { const me = peers.get(id); if (me) me.seen = Date.now(); publish(); }, 45000);
+  hb = setInterval(function () { const me = peers.get(id); if (me) me.seen = Date.now(); publish(); }, 75000);
   window.addEventListener('pagehide', function () { if (!closed) try { navigator.sendBeacon(RELAY + topic, JSON.stringify({ i: id, bye: 1 })); } catch (e) { /* fine */ } });
   return {
     name: topic, peers: function () { return cur; },
     onPeers: function (f) { subs.push(f); setTimeout(function () { f({ peers: cur, joined: cur, left: [], updated: [] }); }, 0); return function () { subs = subs.filter(function (x) { return x !== f; }); }; },
-    presence: function (patch) { Object.keys(patch).forEach(function (k) { if (patch[k] === null) delete mine[k]; else mine[k] = JSON.parse(JSON.stringify(patch[k])); }); peers.set(id, { presence: JSON.parse(JSON.stringify(mine)), updated: Date.now(), seen: Date.now() }); notify(); dirty = true; schedule(350); return Promise.resolve(); },
+    presence: function (patch) { Object.keys(patch).forEach(function (k) { if (patch[k] === null) delete mine[k]; else mine[k] = JSON.parse(JSON.stringify(patch[k])); }); peers.set(id, { presence: JSON.parse(JSON.stringify(mine)), updated: Date.now(), seen: Date.now() }); notify(); dirty = true; schedule(1200); return Promise.resolve(); },
     emit: function () { return Promise.resolve(); }, on: function () { return function () {}; },
     connected: function () { return up; }, onConnection: function (f) { conn.push(f); setTimeout(function () { f(up); }, 0); return function () { conn = conn.filter(function (x) { return x !== f; }); }; },
-    leave: function () { closed = true; clearInterval(hb); if (es) es.close(); try { fetch(RELAY + topic, { method: 'POST', body: JSON.stringify({ i: id, bye: 1 }), keepalive: true }); } catch (e) { /* fine */ } return Promise.resolve(); }
+    leave: function () { closed = true; clearInterval(hb); clearInterval(dog); if (es) es.close(); try { fetch(RELAY + topic, { method: 'POST', body: JSON.stringify({ i: id, bye: 1 }), keepalive: true }); } catch (e) { /* fine */ } return Promise.resolve(); }
   };
 }
 async function liveJoin(code, host) {
@@ -3796,68 +3814,140 @@ async function liveJoin(code, host) {
   if (via !== 'relay') { try { lobby = await liveUse(); } catch (e) { lobby = null; } if (lobby) { try { room = await lobby.join('ol-' + code.toLowerCase()); Live.via = 'Claude room'; } catch (e) { room = null; } } }
   if (!room && via !== 'claude') { try { room = relayRoom(code); Live.via = 'Internet relay'; } catch (e) { room = null; } }
   if (!room) { liveError(via === 'claude' ? 'The Claude room is not available here. Open the game from its Claude link while signed in, or choose Internet relay.' : 'Could not start a connection. Try again.'); return; }
-  Live.room = room; Live.on = true; Live.state = 'lobby'; Live.code = code.toUpperCase(); Live.host = host; Live.name = nm; Live.want = -1; Live.epoch = 0; Live.applied = 0; Live.ctr = 0; Live.conf = 0; Live.out = []; Live.locks = {}; Live.ready = {}; Live.lastCtr = {}; Live.log = []; Live.seats = {}; Live.start = null; Live.sawHost = false;
+  Live.room = room; Live.on = true; Live.state = 'lobby'; Live.code = code.toUpperCase(); Live.host = host; Live.name = nm; Live.want = -1; Live.applied = 0; Live.ctr = 0; Live.conf = 0; Live.out = []; Live.locks = {}; Live.ready = {}; Live.back = {}; Live.lastCtr = {}; Live.log = []; Live.seq = 0; Live.hist = []; Live.sp = {}; Live.seats = {}; Live.start = null; Live.late = false; Live.replaying = false; Live.xfer = null; Live.served = {}; Live.warn = ''; Live.retries = 0; Live.rq = 0; Live.botSeats = {}; Live.ck = ''; Live.lastAckSent = '';
   const me = room.peers().filter(function (p) { return p.isMe && p.sameTab; })[0]; Live.me = me ? me.peer : '';
-  Live.unPeers = room.onPeers(liveSync); Live.unConn = room.onConnection(function (c) { Live.conn = c; liveRenderLobby(); });
-  const p = { nm: nm, bv: BUILD, ws: -1, ack: [0, 0], out: [] };
-  if (host) { p.h = 1; p.dz = UI.disease; p.df = UI.diff; p.seats = {}; p.e = 0; p.log = []; p.st = null; }
+  Live.unPeers = room.onPeers(liveSync); Live.unConn = room.onConnection(function (c) { Live.conn = c; liveRenderLobby(); liveRenderWait(); });
+  const p = { nm: nm, bv: BUILD, ws: -1, ack: [0, ''], out: [] };
+  if (host) { p.h = 1; p.dz = UI.disease; p.df = UI.diff; p.seats = {}; p.log = []; p.st = null; p.av = []; }
   liveSet(p); liveRenderLobby();
+  Live.watch = setInterval(function () { liveWatch(); liveDog(); }, host ? 5000 : 4000);
 }
 function liveError(msg) { Live.err = msg; liveRenderLobby(); }
-function liveLeave() { try { if (Live.unPeers) Live.unPeers(); if (Live.unConn) Live.unConn(); if (Live.room) Live.room.leave(); } catch (e) { /* fine */ } Live.on = false; Live.state = 'off'; Live.room = null; UI.live = false; $('lobby').hidden = true; }
+function liveLeave() { try { clearInterval(Live.watch); if (Live.unPeers) Live.unPeers(); if (Live.unConn) Live.unConn(); if (Live.room) Live.room.leave(); } catch (e) { /* fine */ } Live.on = false; Live.state = 'off'; Live.room = null; UI.live = false; $('lobby').hidden = true; $('liveNote').hidden = true; }
 
 /* ---- the agreed order of actions ---- */
 function liveAct(op, args) { Live.ctr++; Live.out.push([Live.ctr, op, args]); liveSet({ out: Live.out }); liveSync(); }
+function liveSys(op, args) { Live.seq++; Live.log.push([Live.seq, -1, 0, op, args]); liveSet({ log: Live.log }); }
 function liveSync() {
-  if (!Live.on || !Live.room) return;
+  if (!Live.on || !Live.room || Live.busy) return; Live.busy = true;
+  try { liveSync2(); } catch (e) { Live.warn = 'Sync problem: ' + e.message; if (Live.state === 'play') liveRebuild(); } finally { Live.busy = false; }
+}
+function liveSync2() {
   const peers = livePeers(), H = liveHost(), meP = peers.filter(function (p) { return p.isMe && p.sameTab; })[0];
   if (meP) Live.me = meP.peer;
-  if (H) Live.sawHost = true;
   if (Live.state === 'lobby') {
     if (Live.host) liveAssignSeats(peers);
-    if (H && H.presence.st && !Live.start) { Live.start = H.presence.st; liveBegin(); return; }
+    if (H && H.presence.st && !Live.start) { Live.start = H.presence.st; Live.sp = Object.assign({}, Live.start.sp); if (Live.sp[Live.me] != null) { liveBegin(false); return; } Live.late = true; }
+    if (Live.late && H && H.presence.hx && H.presence.hx.to === Live.me) { liveBegin(true); liveSync2(); return; }
     liveRenderLobby(); return;
   }
-  if (Live.state !== 'play' || !H) { if (Live.state === 'play') liveRenderWait(); return; }
-  if (Live.host) liveIngest(peers);
-  /* apply what the host has numbered, in order */
-  const hp = H.presence; let did = false;
-  if (!Live.host && hp.e != null && hp.e > Live.epoch) { Live.epoch = hp.e; Live.applied = 0; liveSet({ ack: [Live.epoch, 0] }); }
-  if (hp.e === Live.epoch && hp.log) { for (let i = 0; i < hp.log.length; i++) { const L = hp.log[i]; if (L[0] === Live.applied + 1) { Live.applied = L[0]; liveApply(L); did = true; } } }
-  if (did) { liveSet({ ack: [Live.epoch, Live.applied] }); }
-  /* drop my sent actions that the host has numbered */
+  if (Live.state !== 'play') return;
+  if (!H) { liveRenderWait(); return; }
+  const hp = H.presence;
+  if (Live.host) { liveIngest(peers); liveXfer(peers); }
+  /* history for a device that is catching up */
+  if (hp.hx && hp.hx.to === Live.me) liveGetChunk(hp.hx);
+  /* the numbered actions, in order */
+  const log = (Live.host ? Live.log : hp.log) || [];
+  if (!Live.replaying) {
+    if (log.length && log[0][0] > Live.applied + 1) { liveRebuild(); return; }
+    let did = false;
+    for (let i = 0; i < log.length; i++) { const L = log[i]; if (L[0] === Live.applied + 1) { Live.applied = L[0]; liveApply(L); did = true; if (!Live.on) return; } }
+    if (did) { Live.ck = liveHash(); }
+    if (hp.ack && hp.ack[0] === Live.applied && hp.ack[1] && Live.ck && hp.ack[1] !== Live.ck && !Live.host) { Live.warn = 'Out of sync with the host. Resyncing…'; liveRebuild(); return; }
+  }
+  const ackKey = Live.applied + ':' + Live.ck; if (!Live.replaying && ackKey !== Live.lastAckSent) { Live.lastAckSent = ackKey; liveSet({ ack: [Live.applied, Live.ck] }); }
   const keep = Live.out.filter(function (o) { return o[0] > Live.conf; }); if (keep.length !== Live.out.length) { Live.out = keep; liveSet({ out: keep }); }
-  if (Live.host) liveMaybeEpoch(peers);
+  if (Live.host) livePrune(peers);
   liveRenderWait();
 }
 function liveAssignSeats(peers) {
-  const taken = {}, map = {}; let changed = false;
+  const taken = {}, map = {};
   peers.forEach(function (p) { const s = Live.seats[p.peer]; if (s != null && p.presence && p.presence.ws === s) { taken[s] = p.peer; map[p.peer] = s; } });
   peers.slice().sort(function (a, b) { return (a.updatedAt - b.updatedAt) || (a.peer < b.peer ? -1 : 1); }).forEach(function (p) {
     const w = p.presence && p.presence.ws; if (w == null || w < 0 || w > 2 || map[p.peer] != null) return;
-    if (taken[w] == null) { taken[w] = p.peer; map[p.peer] = w; changed = true; }
+    if (taken[w] == null) { taken[w] = p.peer; map[p.peer] = w; }
   });
-  const a = JSON.stringify(Live.seats), b = JSON.stringify(map); if (a !== b) { Live.seats = map; liveSet({ seats: map }); }
+  if (JSON.stringify(Live.seats) !== JSON.stringify(map)) { Live.seats = map; liveSet({ seats: map }); }
 }
 function liveIngest(peers) {
   let changed = false;
   peers.forEach(function (p) {
-    const seat = Live.start && Live.start.sp ? Live.start.sp[p.peer] : null; if (seat == null || !p.presence || !p.presence.out) return;
+    const seat = Live.sp[p.peer]; if (seat == null || !p.presence || !p.presence.out) return;
     p.presence.out.slice().sort(function (a, b) { return a[0] - b[0]; }).forEach(function (o) {
       if (o[0] > (Live.lastCtr[seat] || 0)) { Live.lastCtr[seat] = o[0]; Live.seq++; Live.log.push([Live.seq, seat, o[0], o[1], o[2]]); changed = true; }
     });
   });
-  if (changed) liveSet({ log: Live.log, e: Live.epoch });
+  if (changed) liveSet({ log: Live.log });
 }
-function liveMaybeEpoch(peers) {
-  if (!Live.epochDone || Live.epochDone.e !== Live.epoch) return;
-  const need = Live.start.humans.length; let ok = 0;
-  peers.forEach(function (p) { const seat = Live.start.sp[p.peer]; if (seat != null && p.presence && p.presence.ack && p.presence.ack[0] === Live.epoch && p.presence.ack[1] >= Live.epochDone.s) ok++; });
-  if (ok >= need) { const e = Live.epoch + 1; Live.epochDone = null; Live.log = []; Live.seq = 0; Live.epoch = e; Live.applied = 0; liveSet({ e: e, log: [], ack: [e, 0] }); }
+/* drop entries that every active device has applied, so the shared state stays small */
+function livePrune(peers) {
+  let min = Live.applied; const big = JSON.stringify(Live.log).length > 2600, now = Date.now();
+  peers.forEach(function (p) {
+    const seat = Live.sp[p.peer]; if (seat == null || p.isMe) return; if (!UI.G.seats[seat].human) return;
+    if (big && now - p.updatedAt > 90000) return;   /* a silent device must not make the shared state too big for the relay; it will rebuild when it returns */
+    if (Live.xfer && Live.xfer.to === p.peer) { min = Math.min(min, Live.xfer.snap); return; }
+    min = Math.min(min, (p.presence && p.presence.ack && p.presence.ack[0]) || 0);
+  });
+  const keep = Live.log.filter(function (e) { return e[0] > min; });
+  if (keep.length !== Live.log.length) { Live.log = keep; liveSet({ log: keep }); }
+  /* seats a returning player could take over */
+  const av = []; (Live.start.humans || []).forEach(function (s) {
+    const pid = Object.keys(Live.sp).filter(function (k) { return Live.sp[k] === s; })[0], here = peers.filter(function (p) { return p.peer === pid; })[0];
+    if (!UI.G.seats[s].human || !here) av.push(s);
+  });
+  const hs = JSON.stringify(Live.avSent || []), ns = JSON.stringify(av); if (hs !== ns) { Live.avSent = av; liveSet({ av: av }); }
+  const bad = peers.filter(function (p) { const s = Live.sp[p.peer]; return s != null && !p.isMe && p.presence && p.presence.ack && p.presence.ack[0] === Live.applied && p.presence.ack[1] && Live.ck && p.presence.ack[1] !== Live.ck; })[0];
+  Live.warn = bad ? 'A device disagrees with the host (' + ((bad.presence.nm) || 'a player') + '). It will resync.' : '';
+}
+/* ---- history transfer: a returning or out-of-step device rebuilds the game by replaying every numbered action ---- */
+function liveXfer(peers) {
+  /* a returning player asks for a seat */
+  peers.forEach(function (p) {
+    const pr = p.presence || {}; if (p.isMe || !pr.rq || (Live.served[p.peer] === pr.rq)) return;
+    if (Live.xfer && Live.xfer.to === p.peer && Live.xfer.rq === pr.rq) return;
+    if (Live.sp[p.peer] == null) {
+      const s = pr.rj; if (s == null || (Live.avSent || []).indexOf(s) < 0) return;
+      liveSys('claim', [s, p.peer]);
+    }
+    if (!Live.xfer) {
+      if (Live.applied < Live.seq) return;
+      const snap = Live.applied; Live.xfer = { to: p.peer, rq: pr.rq, k: 0, snap: snap, chunks: liveChunks(snap) };
+    }
+  });
+  const X = Live.xfer; if (!X) { if (Live.hxSent) { Live.hxSent = false; liveSet({ hx: null }); } return; }
+  const peer = peers.filter(function (p) { return p.peer === X.to; })[0];
+  if (!peer) { Live.xfer = null; liveSet({ hx: null }); Live.hxSent = false; return; }
+  const got = (peer.presence && peer.presence.hk) || 0, rqNow = peer.presence && peer.presence.rq;
+  if (rqNow !== X.rq) { Live.xfer = null; liveSet({ hx: null }); Live.hxSent = false; return; }
+  if (got >= X.chunks.length) { Live.served[X.to] = X.rq; Live.xfer = null; liveSet({ hx: null }); Live.hxSent = false; return; }
+  if (!Live.hxSent || Live.hxK !== got) { Live.hxSent = true; Live.hxK = got; liveSet({ hx: { to: X.to, rq: X.rq, k: got, n: X.chunks.length, d: X.chunks[got] } }); }
+}
+function liveChunks(snap) {
+  const out = []; let cur = [], len = 0;
+  Live.hist.forEach(function (e) { if (e[0] > snap) return; const l = JSON.stringify(e).length + 1; if (len + l > 1000 && cur.length) { out.push(cur); cur = []; len = 0; } cur.push(e); len += l; });
+  out.push(cur); return out;
+}
+function liveRebuild() {
+  if (Live.retries > 3) { Live.warn = 'Could not stay in sync. Leave and rejoin the game.'; liveRenderWait(); return; } Live.retries++;
+  Live.replaying = true; Live.applied = 0; Live.hist = []; Live.locks = {}; Live.ready = {}; Live.back = {}; Live.botSeats = {}; Live.sp = Object.assign({}, Live.start.sp); Live.gotK = 0; Live.ck = ''; Live.lastAckSent = '';
+  liveMakeGame(); Live.rq++; liveSet({ rq: Live.rq, hk: 0, rj: Live.seat >= 0 ? Live.seat : null, ack: [0, ''] }); liveRenderWait();
+}
+function liveGetChunk(hx) {
+  if (!Live.replaying || hx.rq !== Live.rq || hx.k !== Live.gotK) return;
+  hx.d.forEach(function (e) { if (e[0] === Live.applied + 1) { Live.applied = e[0]; liveApply(e); } });
+  Live.gotK++;
+  if (Live.gotK >= hx.n) { liveSet({ hk: Live.gotK }); liveFinishReplay(); } else liveSet({ hk: Live.gotK });
+}
+function liveFinishReplay() {
+  Live.replaying = false; const s = Live.sp[Live.me]; if (s != null) { Live.seat = s; UI.me = s; UI.vs = s; UI.role = s; }
+  Live.ck = liveHash(); Live.lastAckSent = ''; UI.anim = null; UI.hp = {}; UI.done = {}; Object.keys(Live.locks).forEach(function (k) { UI.hp[k] = Live.locks[k]; UI.done[k] = true; });
+  renderAll(); toMap(); say('You are back in the game.'); liveRenderWait();
 }
 /* ---- one numbered action, applied the same way on every device ---- */
 function liveApply(L) {
-  const G = UI.G, seat = L[1], op = L[3], a = L[4], mine = seat === Live.seat; let r = null;
+  const G = UI.G, seat = L[1], op = L[3], a = L[4], mine = seat === Live.seat && !Live.replaying; let r = null;
+  Live.hist.push(L);
   if (seat === Live.seat) Live.conf = Math.max(Live.conf, L[2]);
   if (op === 'crisis') { if (G.crisis && !G.crisis.decided && G.crisis.seat === seat) { r = chooseCrisis(G, +a[0]); if (mine) { UI.tmsg = ''; say('You chose: ' + r.msg); } } }
   else if (op === 'proj') { r = contribute(G, seat, a[0], a[1], +a[2]); if (mine) { UI.pmsg = r.msg; say(r.msg); } }
@@ -3866,68 +3956,110 @@ function liveApply(L) {
   else if (op === 'req') { r = requestFrom(G, seat, +a[0], a[1], +a[2]); if (mine) UI.tmsg = r.msg; }
   else if (op === 'lock') {
     const picks = (a[0] || []).concat(['hold', 'hold', 'hold']).slice(0, TUNE.picks);
-    if (G.phase === 'plan' && checkPicks(G, seat, picks).ok) { Live.locks[seat] = a[0]; UI.hp[seat] = a[0]; UI.done[seat] = true; }
+    if (G.phase === 'plan' && G.seats[seat].human && checkPicks(G, seat, picks).ok) { Live.locks[seat] = a[0]; UI.hp[seat] = a[0]; UI.done[seat] = true; }
     else if (mine) { UI.tmsg = 'Your plan no longer works, because resources changed. Adjust it and lock in again.'; }
   } else if (op === 'unlock') { if (G.phase === 'plan') { delete Live.locks[seat]; UI.done[seat] = false; } }
   else if (op === 'next') { if (G.phase === 'recap') Live.ready[seat] = true; }
-  const hs = Live.start.humans;
-  if (G.phase === 'plan' && hs.every(function (i) { return Live.locks[i]; })) { liveResolve(); return; }
-  if (G.phase === 'recap' && hs.every(function (i) { return Live.ready[i]; })) { liveAdvance(); return; }
-  if (G.phase === 'plan') keepRequests(function () {}); else { crisisChip(); renderBoard(); }
+  else if (op === 'bot') { liveBotify(+a[0]); }
+  else if (op === 'back') { if (!G.seats[seat].human) Live.back[seat] = true; }
+  else if (op === 'claim') { const s = +a[0]; Object.keys(Live.sp).forEach(function (k) { if (Live.sp[k] === s) delete Live.sp[k]; }); Live.sp[a[1]] = s; Live.lastCtr[s] = 0; if (!G.seats[s].human) Live.back[s] = true; if (Live.me === a[1] && !Live.replaying) { Live.seat = s; } }
+  const hs = curHumans();
+  if (G.phase === 'plan' && hs.length && hs.every(function (i) { return Live.locks[i]; })) { liveResolve(); return; }
+  if (G.phase === 'recap' && hs.length && hs.every(function (i) { return Live.ready[i]; })) { liveAdvance(); return; }
+  if (!Live.replaying) { if (G.phase === 'plan') keepRequests(function () {}); else { crisisChip(); renderBoard(); } }
+}
+/* a seat that stopped answering is played by a bot from here on */
+function liveBotify(s) {
+  const G = UI.G, S = G.seats[s]; if (!S.human) return;
+  S.human = false; Live.botSeats[s] = true; delete Live.locks[s]; delete Live.back[s]; UI.done[s] = false;
+  if (G.phase === 'plan') {
+    if (G.crisis && !G.crisis.decided && G.crisis.seat === s) autoCrisis(G);
+    botProjects(G, s); G.intents[s] = botPick(G, s);
+  } else if (G.phase === 'recap') Live.ready[s] = true;
 }
 function liveResolve() {
-  const G = UI.G, hp = {}; Live.start.humans.forEach(function (i) { hp[i] = (Live.locks[i] || []).concat(['hold', 'hold', 'hold']).slice(0, TUNE.picks); });
-  const before = computeKinds(G, UI.vs, 'known');
+  const G = UI.G, hp = {}; curHumans().forEach(function (i) { hp[i] = (Live.locks[i] || []).concat(['hold', 'hold', 'hold']).slice(0, TUNE.picks); });
+  const before = Live.replaying ? null : computeKinds(G, UI.vs, 'known');
   resolveRound(G, hp); Live.locks = {}; Live.ready = {}; UI.sel = []; UI.tmsg = ''; UI.hp = {}; UI.done = {};
+  Object.keys(Live.botSeats).forEach(function (s) { Live.ready[s] = true; });
+  if (Live.replaying) return;
   const after = computeKinds(G, UI.vs, 'known'), ch = new Set(); for (let k = 0; k < after.length; k++) if (after[k] !== before[k]) ch.add(k);
   UI.changed = ch; UI.flash = null; UI.anim = makeAnim(before, after, 'known');
   renderAll(); toMap(); say('Round ' + G.recaps[G.recaps.length - 1].round + ' played.');
 }
 function liveAdvance() {
   const G = UI.G; Live.ready = {};
-  UI.anim = null; const kb = G.phase === 'over' ? null : computeKinds(G, UI.vs, 'known');
-  nextRound(G); UI.view = 'known'; UI.sel = []; UI.changed = null; UI.flash = null; UI.tmsg = ''; UI.hp = {}; UI.done = {}; UI.hub = false; UI.vs = UI.me;
+  Object.keys(Live.back).forEach(function (s) { G.seats[s].human = true; delete Live.botSeats[s]; }); Live.back = {};
+  const kb = (G.phase === 'over' || Live.replaying) ? null : computeKinds(G, UI.vs, 'known');
+  nextRound(G);
+  UI.view = 'known'; UI.sel = []; UI.changed = null; UI.flash = null; UI.tmsg = ''; UI.hp = {}; UI.done = {}; UI.hub = false;
+  curHumans().forEach(function (i) { /* nothing locked yet */ });
+  if (Live.replaying) return;
+  UI.anim = null; UI.vs = UI.me;
   if (G.phase !== 'over') UI.anim = makeAnim(kb || computeKinds(G, UI.vs, 'known'), computeKinds(G, UI.vs, 'known'), 'known', { sweep: 900, label: 'Round ' + G.round + ' · day ' + G.sim.day });
   renderAll(); if (G.phase === 'over') window.scrollTo(0, 0); else { toMap(); commuteBurst(1000); }
   say(G.phase === 'over' ? 'The game is over.' : 'Round ' + G.round + ' begins.');
-  if (Live.host) Live.epochDone = { e: Live.epoch, s: Live.applied };
+}
+function liveDog() {
+  if (Live.on && Live.state === 'play') { Live.busy = false; liveSync(); }   /* a periodic nudge, in case no change arrived to wake us */
+  if (!Live.on || Live.state !== 'play' || Live.replaying) return;
+  if (Live.out.length || (Live.host && Live.log.length)) liveSet({ out: Live.out });   /* send again in case a message was lost */
+  if (!Live.host && Live.out.length && Live.outAt === Live.out[0][0] && Date.now() - Live.outT > 25000) { Live.warn = 'Your last move has not reached the host. Checking the connection…'; liveRenderWait(); }
+  if (Live.out.length) { if (Live.outAt !== Live.out[0][0]) { Live.outAt = Live.out[0][0]; Live.outT = Date.now(); } } else Live.outAt = 0;
+}
+/* ---- a host's timer: someone who has not answered for 3 minutes becomes a bot ---- */
+function liveWatch() {
+  if (!Live.on || !Live.host || Live.state !== 'play' || !UI.G || Live.replaying) return;
+  const G = UI.G, hs = curHumans(); let waiting = [], done = [];
+  if (G.phase === 'plan') { waiting = hs.filter(function (i) { return !Live.locks[i]; }); done = hs.filter(function (i) { return Live.locks[i]; }); }
+  else if (G.phase === 'recap') { waiting = hs.filter(function (i) { return !Live.ready[i]; }); done = hs.filter(function (i) { return Live.ready[i]; }); }
+  if (!waiting.length || !done.length) { Live.waitKey = ''; return; }
+  const key = G.phase + G.round + ':' + waiting.join(',') + '/' + done.join(','), now = Date.now();
+  if (key !== Live.waitKey) { Live.waitKey = key; Live.waitSince = now; return; }
+  if (now - Live.waitSince >= IDLE_MS) { (window.__botlog = window.__botlog || []).push([G.phase, G.round, waiting.join(), done.join(), now - Live.waitSince, JSON.stringify(Live.locks), JSON.stringify(Live.ready), Live.log.length, Live.applied, Live.seq]); waiting.forEach(function (s) { liveSys('bot', [s]); }); Live.waitKey = ''; liveSync(); }
 }
 /* ---- starting ---- */
-function liveBegin() {
-  const S = Live.start; Live.seat = S.sp[Live.me]; $('lobby').hidden = true;
-  if (Live.seat == null) { liveError('The game started without you. Ask the host for a new code.'); Live.start = null; return; }
-  Live.state = 'play';
-  stopReplay(); UI.live = true; UI.multi = true; UI.players = S.humans.length; UI.humans = S.humans.slice(); UI.pn = ['', '', '']; Object.keys(S.names).forEach(function (k) { UI.pn[+k] = S.names[k]; });
-  UI.disease = S.dz; UI.diff = S.df; UI.me = Live.seat; UI.vs = Live.seat; UI.role = Live.seat; UI.hub = false; UI.hp = {}; UI.done = {}; UI.hubMsg = ''; UI.sel = []; UI.changed = null; UI.flash = null; UI.anim = null; UI.view = 'known'; UI.tmsg = ''; UI.pmsg = ''; UI.selVenue = -1;
+function liveMakeGame() {
+  const S = Live.start; stopReplay(); UI.live = true; UI.multi = true; UI.players = S.humans.length; UI.humans = S.humans.slice(); UI.pn = ['', '', '']; Object.keys(S.names).forEach(function (k) { UI.pn[+k] = S.names[k]; });
+  UI.disease = S.dz; UI.diff = S.df; const s0 = Live.seat >= 0 ? Live.seat : S.humans[0]; UI.me = s0; UI.vs = s0; UI.role = s0; UI.hub = false; UI.hp = {}; UI.done = {}; UI.hubMsg = ''; UI.sel = []; UI.changed = null; UI.flash = null; UI.anim = null; UI.view = 'known'; UI.tmsg = ''; UI.pmsg = ''; UI.selVenue = -1;
   { const calm = UI.disease === 'superx'; UI.links = !calm; UI.travel = !calm; $('chkLinks').checked = !calm; $('chkTravel').checked = !calm; }
   UI.G = newGame({ diff: S.df, humans: S.humans, disease: S.dz, seed: S.seed });
+}
+function liveBegin(rejoin) {
+  const S = Live.start; $('lobby').hidden = true; Live.state = 'play';
+  if (rejoin) { Live.replaying = true; Live.gotK = 0; Live.seat = -1; Live.rq = Live.rq || 1; liveMakeGame(); $('menu').hidden = true; $('game').hidden = false; $('segView').hidden = true; liveRenderWait(); return; }
+  Live.seat = S.sp[Live.me]; liveMakeGame();
   $('menu').hidden = true; $('game').hidden = false; $('segView').hidden = true;
   { const k0 = computeKinds(UI.G, UI.vs, 'known'); UI.anim = makeAnim(k0, k0, 'known', { sweep: 1100, label: 'Scanning town' }); }
   renderAll(); toMap(); commuteBurst(1300); say('The outbreak has been noticed. Round 1 begins.');
-  liveSet({ ack: [0, 0] }); liveRenderWait();
+  Live.ck = liveHash(); liveSet({ ack: [0, Live.ck] }); liveRenderWait();
 }
 function liveHostStart() {
   const peers = livePeers(), sp = {}, names = {}, humans = [];
   Object.keys(Live.seats).forEach(function (pid) { const s = Live.seats[pid], p = peers.filter(function (x) { return x.peer === pid; })[0]; if (!p) return; sp[pid] = s; humans.push(s); names[s] = (p.presence.nm || ROLE_INFO[ROLES[s]].short).slice(0, 18); });
   humans.sort(); if (humans.length < 2) return;
   const st = { seed: (Math.random() * 4294967296) >>> 0, dz: UI.disease, df: UI.diff, humans: humans, names: names, sp: sp, bv: BUILD };
-  Live.start = st; Live.epoch = 0; Live.seq = 0; Live.log = []; liveSet({ st: st, e: 0, log: [] }); liveBegin();
+  Live.start = st; Live.sp = Object.assign({}, sp); Live.seq = 0; Live.log = []; liveSet({ st: st, log: [] }); liveBegin(false);
 }
 /* ---- screens ---- */
 function livePanelNote() {
   if (!Live.on || Live.state !== 'play' || !UI.G) return '';
-  const G = UI.G, hs = Live.start.humans, nm = function (i) { return pname(i); };
-  if (G.phase === 'plan') { const w = hs.filter(function (i) { return !Live.locks[i]; }); return w.length ? 'Waiting to lock in: ' + w.map(nm).join(', ') + '.' : ''; }
-  if (G.phase === 'recap') { const w = hs.filter(function (i) { return !Live.ready[i]; }); return w.length ? 'Waiting for: ' + w.map(nm).join(', ') + '.' : ''; }
-  return '';
+  const G = UI.G, nm = function (i) { return pname(i); }, hs = curHumans(); let t = '';
+  if (Live.replaying) return 'Catching up with the game…';
+  if (G.phase === 'plan') { const w = hs.filter(function (i) { return !Live.locks[i]; }); if (w.length && w.length < hs.length) t = 'Waiting to lock in: ' + w.map(nm).join(', ') + '. A seat that does not answer for 3 minutes is played by a bot.'; }
+  else if (G.phase === 'recap') { const w = hs.filter(function (i) { return !Live.ready[i]; }); if (w.length && w.length < hs.length) t = 'Waiting for: ' + w.map(nm).join(', ') + '. A seat that does not answer for 3 minutes is played by a bot.'; }
+  const bots = Object.keys(Live.botSeats).map(function (s) { return nm(+s); }); if (bots.length) t += ' ' + bots.join(', ') + (bots.length > 1 ? ' are' : ' is') + ' played by a bot until they take the seat back.';
+  return t;
 }
 function liveRenderWait() {
   const n = $('liveNote'); if (!n) return; const H = liveHost();
-  n.textContent = (!Live.conn ? 'Connection lost. Trying to reconnect… ' : '') + (!H ? 'The host has left the room. The game is paused. ' : '') + livePanelNote();
-  n.hidden = !n.textContent;
+  const t = (!Live.conn ? 'Connection lost. Trying to reconnect… ' : '') + (!H ? 'The host is not here. The game is paused. ' : '') + (Live.warn ? Live.warn + ' ' : '') + livePanelNote();
+  const mineBot = Live.on && Live.state === 'play' && UI.G && Live.seat >= 0 && Live.botSeats[Live.seat] && !Live.back[Live.seat] && UI.G.phase !== 'over';
+  n.innerHTML = esc(t) + (mineBot ? ' <button type="button" class="btn small" id="btnBackIn">Take my seat back</button>' : (Live.botSeats[Live.seat] && Live.back[Live.seat] ? ' ' + esc('You take your seat back when the next round starts.') : ''));
+  n.hidden = !(t.trim() || mineBot);
 }
 function liveRenderLobby() {
-  const L = $('lobby'); if (!Live.on && !Live.err) { L.hidden = true; return; } L.hidden = false;
+  const L = $('lobby'); if (!Live.on && !Live.err) { L.hidden = true; return; } if (Live.state === 'play') { L.hidden = true; return; } L.hidden = false;
   const peers = livePeers(), H = liveHost(), seats = Live.host ? Live.seats : ((H && H.presence.seats) || {}), me = Live.me;
   const dz = H ? H.presence.dz : UI.disease, df = H ? H.presence.df : UI.diff, mySeat = seats[me], bvBad = H && H.presence.bv !== BUILD;
   let h = '<div class="lbcol"><div class="lbk">LIVE GAME</div><div class="lbcode" id="lbcode">' + esc(Live.code || '----') + '</div><p class="note">Share this code. Everyone opens the game, taps Live play, and joins with the code.</p>';
@@ -3937,14 +4069,22 @@ function liveRenderLobby() {
     h += '<p class="note">Connection: ' + esc(Live.via) + '. Everyone in the game must use the same one.</p>';
     if (!Live.conn) h += '<p class="warnbox">' + (Live.via === 'Internet relay' ? 'Cannot reach the relay. If this game is open inside Claude, the relay is blocked there: open the exported or hosted file instead. Trying again…' : 'Connection lost. Trying to reconnect…') + '</p>';
     if (bvBad) h += '<p class="warnbox">Your game version differs from the host\'s. Reload the page so everyone is on the same version.</p>';
-    h += '<div class="lbseats">' + [0, 1, 2].map(function (s) {
-      const pid = Object.keys(seats).filter(function (k) { return seats[k] === s; })[0], p = pid ? peers.filter(function (x) { return x.peer === pid; })[0] : null, mine = pid && pid === me;
-      return '<div class="lbseat' + (mine ? ' you' : '') + '" style="--ac:' + ROLE_HUE[s] + '"><b>' + esc(ROLE_INFO[ROLES[s]].name) + '</b><span>' + (p ? esc(p.presence.nm || 'Player') + (mine ? ' (you)' : '') : 'Bot plays this agency') + '</span>' +
-        (mine ? '<button type="button" class="btn ghost small" data-lseat="-1">Leave seat</button>' : (!pid ? '<button type="button" class="btn small" data-lseat="' + s + '">Take this seat</button>' : '')) + '</div>';
-    }).join('') + '</div>';
-    const n = Object.keys(seats).length;
-    if (Live.host) h += '<div class="lbbtns"><button type="button" class="btn big" id="lbStart"' + (n >= 2 && !bvBad ? '' : ' disabled') + '>Start the game</button></div><p class="note">' + (n >= 2 ? n + ' players. Empty agencies are played by bots.' : 'Waiting for at least two players to take a seat.') + '</p>';
-    else h += '<p class="note">' + (mySeat != null ? 'You are in. Waiting for the host to start.' : 'Take a seat to join.') + '</p>';
+    if (Live.late) {
+      const av = (H && H.presence.av) || [];
+      h += '<p class="note"><b>This game has already started.</b> If you were playing, take your seat back:</p><div class="lbseats">' + (Live.start.humans || []).map(function (s) {
+        const ok = av.indexOf(s) >= 0, mine = Live.want === s;
+        return '<div class="lbseat' + (mine ? ' you' : '') + '" style="--ac:' + ROLE_HUE[s] + '"><b>' + esc(ROLE_INFO[ROLES[s]].name) + '</b><span>' + esc((Live.start.names || {})[s] || '') + (ok ? ' · open' : ' · still connected') + '</span>' + (ok ? '<button type="button" class="btn small" data-lrj="' + s + '">' + (mine ? 'Joining…' : 'Take this seat') + '</button>' : '') + '</div>';
+      }).join('') + '</div><p class="note">A seat opens when its player disconnects or has not answered for 3 minutes. It can take up to a few minutes after a page closes.</p>';
+    } else {
+      h += '<div class="lbseats">' + [0, 1, 2].map(function (s) {
+        const pid = Object.keys(seats).filter(function (k) { return seats[k] === s; })[0], p = pid ? peers.filter(function (x) { return x.peer === pid; })[0] : null, mine = pid && pid === me;
+        return '<div class="lbseat' + (mine ? ' you' : '') + '" style="--ac:' + ROLE_HUE[s] + '"><b>' + esc(ROLE_INFO[ROLES[s]].name) + '</b><span>' + (p ? esc(p.presence.nm || 'Player') + (mine ? ' (you)' : '') : 'Bot plays this agency') + '</span>' +
+          (mine ? '<button type="button" class="btn ghost small" data-lseat="-1">Leave seat</button>' : (!pid ? '<button type="button" class="btn small" data-lseat="' + s + '">Take this seat</button>' : '')) + '</div>';
+      }).join('') + '</div>';
+      const n = Object.keys(seats).length;
+      if (Live.host) h += '<div class="lbbtns"><button type="button" class="btn big" id="lbStart"' + (n >= 2 && !bvBad ? '' : ' disabled') + '>Start the game</button></div><p class="note">' + (n >= 2 ? n + ' players. Empty agencies are played by bots.' : 'Waiting for at least two players to take a seat.') + '</p>';
+      else h += '<p class="note">' + (mySeat != null ? 'You are in. Waiting for the host to start.' : 'Take a seat to join.') + '</p>';
+    }
   }
   h += '<div class="lbbtns"><button type="button" class="btn ghost" id="lbLeave">' + (Live.on ? 'Leave' : 'Close') + '</button></div></div>';
   L.innerHTML = h;
@@ -3953,11 +4093,14 @@ function liveBindUi() {
   $('btnHost').addEventListener('click', function () { const c = liveCode(); liveJoin(c, true); });
   $('btnJoin').addEventListener('click', function () { const c = ($('liveCode').value || '').trim().toUpperCase().replace(/[^A-Z]/g, '').slice(0, 4); if (c.length < 4) { Live.err = 'Type the 4-letter code.'; $('lobby').hidden = false; liveRenderLobby(); return; } liveJoin(c, false); });
   $('lobby').addEventListener('click', function (e) {
-    const t = e.target, s = t.closest('[data-lseat]');
+    const t = e.target, s = t.closest('[data-lseat]'), rj = t.closest('[data-lrj]');
     if (s) { Live.want = +s.dataset.lseat; liveSet({ ws: Live.want }); return; }
+    if (rj) { Live.want = +rj.dataset.lrj; Live.rq = (Live.rq || 0) + 1; liveSet({ rj: Live.want, rq: Live.rq, hk: 0 }); liveRenderLobby(); return; }
     if (t.closest('#lbStart')) { liveHostStart(); return; }
     if (t.closest('#lbLeave')) { Live.err = ''; liveLeave(); }
   });
+  $('liveNote').addEventListener('click', function (e) { if (e.target.closest('#btnBackIn')) { liveAct('back', []); } });
+  window.addEventListener('error', function (e) { if (Live.on && Live.state === 'play' && /live|Live/.test(String(e.message))) { Live.warn = 'Error: ' + e.message; liveRenderWait(); } });
 }
 
 liveBindUi();
